@@ -472,6 +472,63 @@ async def upgrade_group_to_supergroup(
         return log_and_format_error("upgrade_group_to_supergroup", e, chat_id=chat_id)
 
 
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Set Discussion Group",
+        openWorldHint=True,
+        destructiveHint=True,
+        idempotentHint=True,
+    )
+)
+@with_account(readonly=False)
+@validate_id("chat_id", "group_id")
+@flood_category("admin_action")
+async def set_discussion_group(
+    chat_id: Union[int, str],
+    group_id: Union[int, str, None] = None,
+    account: Optional[str] = None,
+) -> str:
+    """
+    Link a supergroup to a channel as its discussion group, which turns on
+    comments under the channel's posts. Without group_id, unlinks the current
+    discussion group and turns comments off.
+
+    Args:
+        chat_id: The ID or username of the channel.
+        group_id: The ID or username of the supergroup to link. Omit to unlink.
+    """
+    try:
+        cl = get_client(account)
+        await ensure_connected(cl)
+        channel = await resolve_entity(chat_id, cl)
+        if not (isinstance(channel, Channel) and channel.broadcast):
+            return "Error: chat_id must be a channel."
+        if group_id is None:
+            group = types.InputChannelEmpty()
+        else:
+            group = await resolve_entity(group_id, cl)
+            if not (isinstance(group, Channel) and group.megagroup):
+                return (
+                    "Error: group_id must be a supergroup. "
+                    "Convert a basic group with upgrade_group_to_supergroup first."
+                )
+        await cl(functions.channels.SetDiscussionGroupRequest(broadcast=channel, group=group))
+        if group_id is None:
+            return f"Channel {chat_id} no longer has a discussion group. Comments are off."
+        return f"Group {group_id} is now the discussion group of channel {chat_id}."
+    except telethon.errors.rpcerrorlist.LinkNotModifiedError:
+        return f"Nothing changed: channel {chat_id} already has this discussion group setting."
+    except telethon.errors.rpcerrorlist.MegagroupPrehistoryHiddenError:
+        return (
+            "Error: the group hides its history from new members. "
+            "Make the history visible before linking it."
+        )
+    except telethon.errors.rpcerrorlist.ChatAdminRequiredError:
+        return "Error: admin rights in both the channel and the group are required."
+    except Exception as e:
+        return log_and_format_error("set_discussion_group", e, chat_id=chat_id, group_id=group_id)
+
+
 def _chat_edit_request(entity, *, channel_request, group_request, **fields):
     """Use the resolved channel or the positive ID of a basic group."""
     if isinstance(entity, Channel):
@@ -598,6 +655,70 @@ async def edit_chat_about(
         return "Error: admin rights required to edit the chat description."
     except Exception as e:
         return log_and_format_error("edit_chat_about", e, chat_id=chat_id)
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Set Chat Username",
+        openWorldHint=True,
+        destructiveHint=True,
+        idempotentHint=True,
+    )
+)
+@with_account(readonly=False)
+@validate_id("chat_id")
+@flood_category("admin_action")
+async def set_chat_username(
+    chat_id: Union[int, str], username: str, account: Optional[str] = None
+) -> str:
+    """
+    Set the public username (t.me/<username>) of a channel or supergroup you own.
+
+    Args:
+        chat_id: The ID or current username of the channel or supergroup.
+        username: New public username, with or without '@', or a t.me link.
+            An empty string removes the editable public username. Collectible
+            (Fragment) usernames are not affected.
+    """
+    try:
+        cl = get_client(account)
+        await ensure_connected(cl)
+        entity = await resolve_entity(chat_id, cl)
+        if not isinstance(entity, Channel):
+            return "Error: only channels and supergroups can have a public username."
+        raw = username.strip()
+        name = re.sub(r"^(https?://)?t\.me/", "", raw).lstrip("@")
+        if raw and not name:
+            return (
+                "Error: the username is empty after removing '@' and the t.me/ prefix. "
+                "Pass an empty string to make the chat private."
+            )
+        await cl(functions.channels.UpdateUsernameRequest(channel=entity, username=name))
+        if name:
+            return f"Chat {chat_id} is now public at t.me/{name}."
+        collectible = [u.username for u in entity.usernames or [] if u.active and not u.editable]
+        if collectible:
+            links = ", ".join(f"t.me/{u}" for u in collectible)
+            return (
+                f"Removed the editable username of chat {chat_id}, but the chat is still "
+                f"public at {links}: collectible usernames stay active until they are "
+                "deactivated in Telegram."
+            )
+        return f"Chat {chat_id} is now private."
+    except telethon.errors.rpcerrorlist.UsernameNotModifiedError:
+        return f"Chat {chat_id} already has this username."
+    except telethon.errors.rpcerrorlist.UsernameOccupiedError:
+        return "Error: this username is already taken."
+    except telethon.errors.rpcerrorlist.UsernamePurchaseAvailableError:
+        return "Error: this username is for sale on Fragment and cannot be set directly."
+    except telethon.errors.rpcerrorlist.UsernameInvalidError:
+        return "Error: this username is invalid."
+    except telethon.errors.rpcerrorlist.ChannelsAdminPublicTooMuchError:
+        return "Error: this account already owns the maximum number of public channels and groups."
+    except telethon.errors.rpcerrorlist.ChatAdminRequiredError:
+        return "Error: only the owner can change the public username."
+    except Exception as e:
+        return log_and_format_error("set_chat_username", e, chat_id=chat_id)
 
 
 @mcp.tool(
@@ -1779,9 +1900,11 @@ __all__ = [
     "get_participants",
     "create_channel",
     "upgrade_group_to_supergroup",
+    "set_discussion_group",
     "edit_chat_title",
     "edit_chat_photo",
     "edit_chat_about",
+    "set_chat_username",
     "delete_chat_photo",
     "promote_admin",
     "demote_admin",

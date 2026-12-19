@@ -78,6 +78,7 @@ Set these options in `.env` or the server process environment. The [example envi
 | --- | --- |
 | Limit what clients can do | `TELEGRAM_EXPOSED_TOOLS=read-only` exposes tools marked read-only. `read-only+save_draft` also permits saving drafts. The default is `all`. |
 | Limit chat access | Set `TELEGRAM_ALLOWED_CHAT_IDS` to comma-separated chat IDs or usernames. Use the signed IDs returned by the tools. A `chat_id:topic_id` entry restricts access to a forum topic. |
+| Limit chat access by folder | Set `TELEGRAM_ALLOWED_FOLDERS` to comma-separated folder IDs from `list_folders`. Tools may then use the chats added to those folders by name, together with any `TELEGRAM_ALLOWED_CHAT_IDS`. Each account uses its own folders, and changes apply as soon as Telegram reports them. A folder that hides muted, read or archived chats allows no chat; chat-type rules such as "all groups" are not expanded. |
 | Limit local file access | File tools use directories advertised by the MCP client, or server roots such as `TELEGRAM_ALLOWED_ROOTS` for clients without root support. To enforce only the configured server roots, also set `TELEGRAM_SERVER_ROOTS_ONLY=1`. |
 | Use multiple accounts | Configure a session for each label, such as `TELEGRAM_SESSION_STRING_WORK`, then select it with `account="work"` on tools that accept an account. |
 
@@ -117,7 +118,8 @@ monitor until the configured plugin receives a real event.
 | --- | --- |
 | Read conversations and prepare replies | [Summarize unread messages](skills/examples/summarize-latest-unread.md) · [Draft a reply](skills/examples/draft-replies-without-sending.md) |
 | Find messages and recover context | [Search a chat](skills/examples/search-chat-and-summarize-context.md) · [Browse all workflows](skills/README.md) |
-| Work with media and channels | [Inspect a video](https://docs.telegram-mcp.com/reference/view_video/) · [Read channel statistics](https://docs.telegram-mcp.com/reference/get_channel_stats/) |
+| Work with media and channels | [Replace a photo in place](https://docs.telegram-mcp.com/reference/edit_message_media/) · [Inspect a video](https://docs.telegram-mcp.com/reference/view_video/) · [Read channel statistics](https://docs.telegram-mcp.com/reference/get_channel_stats/) |
+| View and save stories without marking them seen | [Browse the story feed](https://docs.telegram-mcp.com/reference/get_stories_feed/) · [List a peer's stories](https://docs.telegram-mcp.com/reference/list_stories/) · [Save a story](https://docs.telegram-mcp.com/reference/download_story/) |
 | Report unwanted incoming chats | [Report spam](https://docs.telegram-mcp.com/reference/report_spam/) · [Delete chat history](https://docs.telegram-mcp.com/reference/delete_chat_history/) |
 | Follow new messages | [Wait for events](https://docs.telegram-mcp.com/reference/wait_for_events/) · [Enable the incoming feed](https://docs.telegram-mcp.com/reference/enable_incoming_feed/) |
 | Manage Telegram Business shortcuts | [List quick replies](https://docs.telegram-mcp.com/reference/get_quick_replies/) · [Create or edit a single-message shortcut](https://docs.telegram-mcp.com/reference/set_quick_reply/) |

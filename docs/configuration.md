@@ -2,6 +2,32 @@
 
 Set options in `.env` at the repository root or in the environment of the MCP process. The [example environment file](https://github.com/chigwell/telegram-mcp/blob/main/.env.example) describes available variables.
 
+## Separate server configurations
+
+Set `TELEGRAM_ENV_FILE` in the server process environment to select a specific
+UTF-8 environment file. For example, run each command in a separate terminal:
+
+```sh
+TELEGRAM_ENV_FILE=.env.personal uv run main.py
+TELEGRAM_ENV_FILE=.env.work uv run main.py
+```
+
+Use an absolute path or a path relative to the process working directory.
+The server reads `TELEGRAM_ENV_FILE` before loading dotenv, so setting it inside
+`.env` has no effect. If the path is blank or the server cannot read the file
+as UTF-8, startup stops. Leave the variable unset for normal `.env` discovery.
+
+The selected file replaces implicit `.env` discovery. Existing process
+environment variables still take precedence over values in the file, so clear
+inherited Telegram variables when you need isolated configurations. With
+`PYTHON_DOTENV_DISABLED` enabled, python-dotenv does not load file values;
+the selected file must still be readable. Relative session names resolve against
+the selected file's directory, including for sessions that do not yet exist.
+Absolute session paths and `:memory:` remain unchanged.
+
+For separate HTTP or SSE server processes, select a different environment file
+for each process and configure a separate listening port for each one.
+
 ## Transports
 
 - **stdio** starts a local server process for the MCP client. This is the default transport.
@@ -16,6 +42,7 @@ See the [transport configuration](https://github.com/chigwell/telegram-mcp#trans
 | --- | --- |
 | `TELEGRAM_EXPOSED_TOOLS` | The set of tools available to the MCP client. Use `read-only` for a read-only tool set or specify an explicit allowlist. |
 | `TELEGRAM_ALLOWED_CHAT_IDS` | Which chats tools may read or modify. |
+| `TELEGRAM_ALLOWED_FOLDERS` | Comma-separated folder IDs from `list_folders`. Chats added to those folders by name are allowed in addition to `TELEGRAM_ALLOWED_CHAT_IDS`, per account, and folder edits apply when Telegram reports them. Chat-type rules are not expanded, and a folder that hides muted, read or archived chats allows no chat. While set, chats outside both lists are refused, including when the folders cannot be read. |
 | `TELEGRAM_ALLOWED_ROOTS` | Which directories file tools may access. |
 | `TELEGRAM_DIALOG_METADATA` | Set to `1` to include message ID, timestamps, direction and sender ID in `list_chats` without fetching history or returning text. Explicit `include_last_message` values keep their usual behavior. Chats limited to specific topics never expose the unfiltered last message. |
 | `TELEGRAM_LOCAL_STREAM_GRANT` | Absolute path to a private, short-lived grant for [local media transfers](#local-media-transfers). Leave unset to disable transfers. |

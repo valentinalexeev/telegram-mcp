@@ -9,6 +9,8 @@ import logging
 import math
 import unicodedata
 import inspect
+import io
+import stat
 
 # Ensure sys.stderr is reconfigured for UTF-8 on Windows where possible
 if hasattr(sys.stderr, "reconfigure"):
@@ -79,6 +81,7 @@ try:
 except ImportError:  # pragma: no cover - Windows fallback
     fcntl = None
 
+from telegram_mcp import folder_allowlist as _folder_allowlist
 from telegram_mcp.account_labels import canonical_account_label
 from telegram_mcp.floodgate import (
     FloodCircuitBreaker,
@@ -202,7 +205,30 @@ def _require_api_credentials() -> tuple[int, str]:
         sys.exit(1)
 
 
-load_dotenv()
+def _load_server_environment() -> Optional[str]:
+    """Load the selected dotenv file, returning its absolute path when explicit."""
+    selected = os.environ.get("TELEGRAM_ENV_FILE")
+    if selected is None:
+        load_dotenv()
+        return None
+
+    if not selected.strip():
+        raise SystemExit("Error: TELEGRAM_ENV_FILE must name a readable regular file.")
+    try:
+        path = os.path.abspath(selected)
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            raise ValueError("not a regular file")
+        with open(path, encoding="utf-8") as env_file:
+            content = env_file.read()
+        load_dotenv(stream=io.StringIO(content))
+    except (OSError, ValueError):
+        raise SystemExit(
+            "Error: TELEGRAM_ENV_FILE must name a readable UTF-8 regular file."
+        ) from None
+    return path
+
+
+_EXPLICIT_ENV_FILE = _load_server_environment()
 
 TELEGRAM_API_ID, TELEGRAM_API_HASH = _require_api_credentials()
 
@@ -246,6 +272,22 @@ def _tool_timeout_seconds(value: Optional[str] = None) -> Optional[float]:
     return timeout if timeout > 0 else None
 
 
+# loop.time() at which the running tool call times out; None when it has no limit.
+_TOOL_DEADLINE: ContextVar[Optional[float]] = ContextVar("tool_deadline", default=None)
+
+
+def tool_time_left() -> Optional[float]:
+    """Seconds until the running MCP tool call times out; None without a limit.
+
+    Set by the MCP handler that applies the timeout, so it is None for direct calls
+    (tests, scripts) and when TELEGRAM_TOOL_TIMEOUT_SECONDS is 0 or negative.
+    """
+    deadline = _TOOL_DEADLINE.get()
+    if deadline is None:
+        return None
+    return deadline - asyncio.get_running_loop().time()
+
+
 def _install_annotation_hook() -> None:
     from mcp.types import CallToolRequest, ServerResult, CallToolResult
 
@@ -260,6 +302,7 @@ def _install_annotation_hook() -> None:
         if timeout is None:
             response = await original_handler(req)
         else:
+            deadline_token = _TOOL_DEADLINE.set(asyncio.get_running_loop().time() + timeout)
             try:
                 response = await asyncio.wait_for(original_handler(req), timeout=timeout)
             except asyncio.TimeoutError:
@@ -280,6 +323,8 @@ def _install_annotation_hook() -> None:
                         isError=True,
                     )
                 )
+            finally:
+                _TOOL_DEADLINE.reset(deadline_token)
         if isinstance(response, ServerResult) and isinstance(response.root, CallToolResult):
             content = response.root.content
             if content:
@@ -739,6 +784,14 @@ def _resolve_session_path(session_name: str) -> str:
     if not session_name or os.path.isabs(session_name) or session_name == ":memory:":
         return session_name
 
+    if _EXPLICIT_ENV_FILE is not None:
+        return os.path.join(os.path.dirname(_EXPLICIT_ENV_FILE), session_name)
+
+    return _discover_session_path(session_name)
+
+
+def _discover_session_path(session_name: str) -> str:
+    """Find a relative session when no explicit environment file was selected."""
     candidate_roots = [PROJECT_ROOT]
     try:
         env_file = find_dotenv()
@@ -995,6 +1048,11 @@ def _get_floodgate_enabled() -> bool:
     return True
 
 
+# Floodgate category of messages.transcribeAudio (native Telegram transcription).
+# One constant so a typo cannot silently fall back to the 1000/60 "default" bucket.
+TRANSCRIBE_FLOODGATE_CATEGORY = "transcribe"
+
+
 def _floodgate():
     """Lazily build the shared gate+breaker pair (module globals so tests can patch)."""
     global _floodgate_gate, _floodgate_breaker
@@ -1010,7 +1068,13 @@ def _floodgate():
                     window_sec=60.0,
                     sustained_max_calls=60,
                     sustained_window_sec=3600.0,
-                )
+                ),
+                # messages.transcribeAudio empirical boundary: 10 requests in
+                # ~31s per account pass, the 11th gets FLOOD_WAIT_X where X is
+                # the rest of the window. Cached and fresh recordings, short and
+                # long, count alike. 9/32s keeps one request and ~1s of margin;
+                # Telegram does not publish this quota.
+                TRANSCRIBE_FLOODGATE_CATEGORY: RateLimitSpec(max_calls=9, window_sec=32.0),
             },
             flood_backoff=True,
         )
@@ -1531,6 +1595,7 @@ _DEFAULT_EXTENSION_ALLOWLISTS: dict[str, set[str]] = {
 EXTENSION_ALLOWLISTS: dict[str, set[str]] = dict(_DEFAULT_EXTENSION_ALLOWLISTS)
 MAX_FILE_BYTES: dict[str, int] = {
     "download_media": 200 * 1024 * 1024,  # 200 MB
+    "download_story": 200 * 1024 * 1024,
     "send_file": 200 * 1024 * 1024,  # 200 MB
     "edit_message_media": 200 * 1024 * 1024,  # 200 MB
     "upload_file": 200 * 1024 * 1024,
@@ -1660,11 +1725,17 @@ ALLOWED_CHAT_IDS = _load_allowed_chat_ids(os.getenv("TELEGRAM_ALLOWED_CHAT_IDS")
 
 
 def get_effective_allowed_chat_ids() -> Optional[set[Union[int, str]]]:
-    """Return the currently effective set of allowed chat IDs, or None if allowlist is disabled."""
+    """Return the currently effective set of allowed chat IDs, or None if allowlist is disabled.
+
+    TELEGRAM_ALLOWED_FOLDERS adds the chats of the listed folders for the account
+    the tool runs as (see telegram_mcp/folder_allowlist.py). While it is set the
+    allowlist stays enabled even when no chat is allowed yet.
+    """
     env_raw = os.getenv("TELEGRAM_ALLOWED_CHAT_IDS")
-    if env_raw is not None:
-        return _load_allowed_chat_ids(env_raw)
-    return ALLOWED_CHAT_IDS
+    allowed = _load_allowed_chat_ids(env_raw) if env_raw is not None else ALLOWED_CHAT_IDS
+    if not _folder_allowlist.is_configured():
+        return allowed
+    return set(allowed or ()) | _folder_allowlist.allowed_chat_ids(_CURRENT_ACCOUNT.get())
 
 
 def is_chat_allowlist_enabled() -> bool:
