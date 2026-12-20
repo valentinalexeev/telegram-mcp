@@ -604,19 +604,33 @@ class MessageSubscriptions:
             except (OSError, TimeoutError, httpx.HTTPError) as exc:
                 logger.info(
                     "MCP Events delivery retry %s attempt=%d error=%s",
-                    tag, attempt + 1, type(exc).__name__,
+                    tag,
+                    attempt + 1,
+                    type(exc).__name__,
                 )
             except EventError:
                 logger.warning("MCP Events callback destination rejected %s", tag)
                 return
             else:
                 if 200 <= status < 300:
-                    logger.info("MCP Events delivery delivered %s attempt=%d status=%d", tag, attempt + 1, status)
+                    logger.info(
+                        "MCP Events delivery delivered %s attempt=%d status=%d",
+                        tag,
+                        attempt + 1,
+                        status,
+                    )
                     return
                 if status < 500 and status not in (408, 425, 429):
-                    logger.warning("MCP Events delivery refused %s attempt=%d status=%d", tag, attempt + 1, status)
+                    logger.warning(
+                        "MCP Events delivery refused %s attempt=%d status=%d",
+                        tag,
+                        attempt + 1,
+                        status,
+                    )
                     return
-                logger.info("MCP Events delivery retry %s attempt=%d status=%d", tag, attempt + 1, status)
+                logger.info(
+                    "MCP Events delivery retry %s attempt=%d status=%d", tag, attempt + 1, status
+                )
             if attempt < 3:
                 await asyncio.sleep(2**attempt)
         logger.warning("MCP Events delivery exhausted retries %s", tag)
