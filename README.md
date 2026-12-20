@@ -107,6 +107,10 @@ it leaves the regular tools and legacy event clients unchanged when disabled.
   `telegram.message.created` with a specific `account` and `chat_id`.
   Outgoing messages are excluded by default, and webhook payloads contain only
   IDs and a timestamp, not message text.
+- To trace deliveries, set `TELEGRAM_MCP_LOG_LEVEL=INFO`. The console then logs one
+  line per attempt (delivered, retry, refused, skipped or exhausted) with a short
+  subscription id, the delivery id and the HTTP status, never the callback URL or body.
+  The default is `ERROR`; `mcp_errors.log` keeps only errors either way.
 
 See [MCP Events](https://developers.openai.com/plugins/build/mcp-events)
 for ChatGPT's subscription and callback contract. Do not turn off a fallback
