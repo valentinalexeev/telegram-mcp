@@ -312,3 +312,26 @@ async def test_blocked_bot_is_never_opened(source, chat_id, rule, monkeypatch):
     monkeypatch.setenv("TELEGRAM_BLOCKED_CHAT_IDS", rule)
     assert "TELEGRAM_BLOCKED_CHAT_IDS" in await _open(source, chat_id=chat_id)
     assert _sent(client) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allowed", [None, str(BOT_ID)])
+@pytest.mark.parametrize(
+    "link",
+    [
+        "t.me/wallet",
+        "https://t.me/wallet",
+        "telegram.me/wallet",
+        "tg://resolve?domain=wallet",
+        "wallet.t.me",
+        " Wallet.T.ME ",
+    ],
+)
+async def test_a_link_never_matches_a_title(link, allowed, monkeypatch, tmp_path):
+    _saved_aliases(monkeypatch, tmp_path)
+    client = _client(monkeypatch)
+    _titled(client, link)
+    if allowed:
+        monkeypatch.setenv("TELEGRAM_ALLOWED_CHAT_IDS", allowed)
+    assert "instead of a link" in await _open(chat_id=link)
+    assert client.await_count == 0

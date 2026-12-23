@@ -78,16 +78,21 @@ async def open_mini_app(
         if error:
             return error
 
+        # What the caller wrote: validate_id may have replaced it with an id.
+        asked = getattr(chat_id, "wording", chat_id)
+        if isinstance(asked, str):
+            asked = asked.strip()
+            # A link is not looked up as a username, so it could match a chat title.
+            if "/" in asked or asked.lower().endswith(".t.me"):
+                return "Give the bot's username or numeric id instead of a link."
+
         cl = get_client(account)
         await ensure_connected(cl)
         entity = await resolve_entity(chat_id, cl)
         if not getattr(entity, "bot", False):
             return "The target is not a bot."
-        # A username that is not found can resolve to a chat with that title, and
-        # validate_id may already have replaced it with an id that keeps the text.
-        asked = getattr(chat_id, "wording", chat_id)
+        # A username that is not found can resolve to a chat with that title.
         if isinstance(asked, str):
-            asked = asked.strip()
             # Usernames under 5 characters are not "handle-like"; a saved alias may be one.
             short = re.fullmatch(r"[A-Za-z0-9_]{1,4}", asked) and alias_key(asked) not in (
                 load_aliases()
