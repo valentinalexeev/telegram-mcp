@@ -2028,6 +2028,29 @@ def _json_reply(status: str, **fields) -> str:
     return json.dumps({"status": status, **fields}, ensure_ascii=False)
 
 
+def _refusal_text(error: Exception) -> Optional[str]:
+    """The text of a refusal written for the caller, or None for any other error.
+
+    log_and_format_error shows that text as is and words every other error itself.
+    """
+    return error.args[0] if isinstance(error, _MiniAppError) else None
+
+
+async def _with_chat_policy(tool_name: str, chat_id, account: Optional[str], body) -> str:
+    """Run ``body(chat_id)`` under validate_id's chat policy.
+
+    Used inside a tool's try, so that a refusal is raised there and answered as
+    JSON, which the plain @validate_id("chat_id") decorator would not do.
+    """
+
+    async def guarded(chat_id, account):
+        return await body(chat_id)
+
+    guarded.__name__ = tool_name
+    check = validate_id("chat_id", raise_errors=True, error_factory=_MiniAppError)
+    return await check(guarded)(chat_id=chat_id, account=account)
+
+
 # The launch field that names the chat or bot each kind opens.
 _LAUNCH_TARGETS = {"button": "chat_id", "main": "bot", "menu": "bot", "link": "url"}
 # telegram.me resolves the same links as t.me.
@@ -2168,7 +2191,7 @@ async def open_mini_app(launch: dict, account: Optional[str] = None, platform: s
         cl = get_client(account)
         await ensure_connected(cl)
 
-        async def open_target(chat_id, account):
+        async def open_target(chat_id):
             entity = await resolve_entity(chat_id, cl)
             button_text = None
             if kind == "button":
@@ -2188,21 +2211,17 @@ async def open_mini_app(launch: dict, account: Optional[str] = None, platform: s
                 fields["web_app_query_id"] = str(query_id)
             return _json_reply("ok", **fields)
 
-        # The chat is named inside launch, so apply validate_id's chat policy to it
-        # here, under this tool's name, before anything is requested from Telegram.
-        open_target.__name__ = "open_mini_app"
-        check = validate_id("chat_id", raise_errors=True, error_factory=_MiniAppError)
-        return await check(open_target)(chat_id=target, account=account)
+        # The chat is named inside launch, so apply the chat policy to it here,
+        # before anything is requested from Telegram.
+        return await _with_chat_policy("open_mini_app", target, account, open_target)
     except Exception as error:
-        # Only a refusal written above is shown as is; log_and_format_error words the rest.
-        refusal = error.args[0] if isinstance(error, _MiniAppError) else None
+        refusal = _refusal_text(error)
         message = log_and_format_error("open_mini_app", error, user_message=refusal)
         return _json_reply("error", message=message)
 
 
 @mcp.tool(annotations=ToolAnnotations(title="Prolong Web View", openWorldHint=True))
 @with_account(readonly=False)
-@validate_id("chat_id")
 async def prolong_web_view(chat_id: Union[int, str], query_id: str, account: str) -> str:
     """Keep an open inline or menu Mini App active for another 60 seconds.
 
@@ -2210,22 +2229,28 @@ async def prolong_web_view(chat_id: Union[int, str], query_id: str, account: str
     same account and bot chat. Returns status active, expired or error. Stop when
     the browser closes or the status is expired.
     """
+    expired = _json_reply("expired", message="Web view expired. Close it and stop renewing.")
     try:
         if not re.fullmatch(r"-?[0-9]{1,19}", query_id) or not -(2**63) <= int(query_id) < 2**63:
             return _json_reply("error", message="Invalid web_app_query_id.")
-        cl = get_client(account)
-        bot = await resolve_entity(chat_id, cl)
-        active = await cl(
-            functions.messages.ProlongWebViewRequest(peer=bot, bot=bot, query_id=int(query_id))
-        )
-        if active:
-            return _json_reply("active", message="Web view active.")
+
+        async def prolong(chat_id):
+            cl = get_client(account)
+            bot = await resolve_entity(chat_id, cl)
+            active = await cl(
+                functions.messages.ProlongWebViewRequest(peer=bot, bot=bot, query_id=int(query_id))
+            )
+            if active:
+                return _json_reply("active", message="Web view active.")
+            return expired
+
+        return await _with_chat_policy("prolong_web_view", chat_id, account, prolong)
     except telethon.errors.QueryIdInvalidError:
-        pass
+        return expired
     except Exception as error:
-        message = log_and_format_error("prolong_web_view", error)
+        refusal = _refusal_text(error)
+        message = log_and_format_error("prolong_web_view", error, user_message=refusal)
         return _json_reply("error", message=message)
-    return _json_reply("expired", message="Web view expired. Close it and stop renewing.")
 
 
 # Telegram's limit on the data a mini app can send with sendData.
@@ -2238,7 +2263,6 @@ _WEB_VIEW_DATA_LIMIT = 4096
     )
 )
 @with_account(readonly=False)
-@validate_id("chat_id")
 @flood_category("send")
 async def send_web_view_data(
     chat_id: Union[int, str], button_text: str, data: str, account: Optional[str] = None
@@ -2253,15 +2277,22 @@ async def send_web_view_data(
     try:
         if len(data.encode("utf-8")) > _WEB_VIEW_DATA_LIMIT:
             return _json_reply("error", message="data is longer than 4096 bytes.")
-        cl = get_client(account)
-        await ensure_connected(cl)
-        bot = await resolve_entity(chat_id, cl)
-        await cl(
-            functions.messages.SendWebViewDataRequest(bot=bot, button_text=button_text, data=data)
-        )
-        return _json_reply("ok")
+
+        async def send(chat_id):
+            cl = get_client(account)
+            await ensure_connected(cl)
+            bot = await resolve_entity(chat_id, cl)
+            await cl(
+                functions.messages.SendWebViewDataRequest(
+                    bot=bot, button_text=button_text, data=data
+                )
+            )
+            return _json_reply("ok")
+
+        return await _with_chat_policy("send_web_view_data", chat_id, account, send)
     except Exception as error:
-        message = log_and_format_error("send_web_view_data", error)
+        refusal = _refusal_text(error)
+        message = log_and_format_error("send_web_view_data", error, user_message=refusal)
         return _json_reply("error", message=message)
 
 

@@ -313,3 +313,53 @@ async def test_send_web_view_data_error_is_json(monkeypatch):
     )
     assert json.loads(result)["status"] == "error"
     assert "private-payload" not in result
+
+
+def _prolong(chat_id):
+    return messages.prolong_web_view(chat_id=chat_id, query_id="6543", account="sample")
+
+
+def _send_data(chat_id):
+    return messages.send_web_view_data(
+        chat_id=chat_id, button_text="b", data="x", account="sample"
+    )
+
+
+CHAT_TOOLS = [
+    pytest.param(_prolong, "prolong_web_view", id="prolong"),
+    pytest.param(_send_data, "send_web_view_data", id="send"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("call, tool", CHAT_TOOLS)
+@pytest.mark.parametrize(
+    "allowed, chat_id, expected",
+    [
+        (str(OTHER_CHAT), BOT_ID, "TELEGRAM_ALLOWED_CHAT_IDS"),
+        (str(OTHER_CHAT), "some_bot", "TELEGRAM_ALLOWED_CHAT_IDS"),
+        (f"{BOT_ID}:7", BOT_ID, None),  # topic-limited chat: the refusal names the tool
+        (None, 2**70, "Invalid chat_id"),
+        (None, 1.5, "Invalid chat_id"),
+    ],
+    ids=["other chat", "other username", "topic limit", "out of range", "wrong type"],
+)
+async def test_chat_refusals_are_json(call, tool, allowed, chat_id, expected, monkeypatch):
+    client = _client(monkeypatch)
+    if allowed:
+        monkeypatch.setenv("TELEGRAM_ALLOWED_CHAT_IDS", allowed)
+
+    data = json.loads(await call(chat_id))
+
+    assert data["status"] == "error"
+    assert (expected or tool) in data["message"]
+    assert client.await_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("call, tool", CHAT_TOOLS)
+async def test_chat_tools_run_for_an_allowed_bot(call, tool, monkeypatch):
+    client = _client(monkeypatch)
+    monkeypatch.setenv("TELEGRAM_ALLOWED_CHAT_IDS", str(BOT_ID))
+    assert json.loads(await call(BOT_ID))["status"] != "error"
+    assert client.await_count == 1
