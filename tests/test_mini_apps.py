@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from telethon import functions, types
+from telethon import errors, functions, types
 
 from telegram_mcp import runtime
 from telegram_mcp.tools import messages, mini_apps
@@ -97,7 +97,9 @@ def _sent(client, kinds=OPENING):
 async def test_source_uses_the_right_request(case, source, expected, monkeypatch):
     client = _client(monkeypatch, markup=_keyboard() if case == "keyboard" else None)
 
-    data = json.loads(await _open(source, start_param="x", platform="android"))
+    extra = {"start_param": "x"} if source in ("main", "app") else {}
+
+    data = json.loads(await _open(source, platform="android", **extra))
 
     assert data == {
         "status": "ok",
@@ -161,7 +163,7 @@ async def test_username_must_match_the_resolved_bot(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("chat_id", ["@Some_Bot", "extra_bot"])
+@pytest.mark.parametrize("chat_id", ["@Some_Bot", "extra_bot", " @some_bot "])
 async def test_username_match_ignores_case_and_covers_extra_usernames(chat_id, monkeypatch):
     _client(monkeypatch, entity=_bot(usernames=[types.Username(username="Extra_Bot")]))
     assert json.loads(await _open(chat_id=chat_id))["status"] == "ok"
@@ -185,6 +187,13 @@ async def test_callback_button_is_never_pressed(monkeypatch):
         ({"source": "button", "message_id": "last"}, "message_id"),
         ({"source": "button", "button_index": 3}, "out of range"),
         ({"source": "link"}, "source"),
+        ({"source": "main", "app": "shop"}, "app does not apply"),
+        ({"source": "menu", "start_param": "x"}, "start_param does not apply"),
+        ({"source": "button", "start_param": "x"}, "start_param does not apply"),
+        ({"source": "app", "message_id": 1}, "message_id does not apply"),
+        ({"source": "main", "button_text": "Open"}, "button_text does not apply"),
+        ({"source": "menu", "button_index": 0}, "button_index does not apply"),
+        ({"source": "button", "button_text": "Open"}, "not both"),
     ],
 )
 async def test_bad_arguments(arguments, named, monkeypatch):
@@ -225,3 +234,81 @@ async def test_signed_url_is_never_logged(monkeypatch, caplog):
         runtime.logger.removeHandler(caplog.handler)
     assert "signed-secret" not in refused + caplog.text
     assert "failed" in caplog.text
+
+
+def _saved_aliases(monkeypatch, tmp_path, *names):
+    path = tmp_path / "aliases.json"
+    path.write_text(json.dumps({name: BOT_ID for name in names}), encoding="utf-8")
+    monkeypatch.setenv("TELEGRAM_ALIASES_FILE", str(path))
+
+
+def _titled(client, title):
+    client.get_dialogs.return_value = [SimpleNamespace(name=title, entity=_bot())]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chat_id", ["@Dev_News", "Dev_News"])
+async def test_unresolved_username_does_not_fall_back_to_a_title(chat_id, monkeypatch, tmp_path):
+    _saved_aliases(monkeypatch, tmp_path)
+    client = _client(monkeypatch)
+    _titled(client, chat_id)
+    client.session = None  # no cached peer: the username itself has to resolve
+
+    async def get_entity(target):
+        if isinstance(target, str):
+            raise errors.UsernameInvalidError(request=None)
+        return _bot()
+
+    client.get_entity.side_effect = get_entity
+    monkeypatch.setenv("TELEGRAM_ALLOWED_CHAT_IDS", str(BOT_ID))
+    assert "username" in await _open(chat_id=chat_id)
+    assert client.await_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allowed", [None, str(BOT_ID)])
+@pytest.mark.parametrize(
+    "chat_id, saved, title",
+    [
+        ("@pic", [], "@pic"),
+        ("@pic", ["pic"], "Other"),
+        ("pic", [], "pic"),
+    ],
+)
+async def test_short_username_opens_no_other_bot(
+    chat_id, saved, title, allowed, monkeypatch, tmp_path
+):
+    _saved_aliases(monkeypatch, tmp_path, *saved)
+    client = _client(monkeypatch)
+    _titled(client, title)
+    if allowed:
+        monkeypatch.setenv("TELEGRAM_ALLOWED_CHAT_IDS", allowed)
+    assert "username" in await _open(chat_id=chat_id)
+    assert client.await_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("alias", ["my wallet", "pic"])
+async def test_saved_alias_is_accepted(alias, monkeypatch, tmp_path):
+    _saved_aliases(monkeypatch, tmp_path, alias)
+    _client(monkeypatch)
+    assert json.loads(await _open(chat_id=alias))["status"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_saved_alias_shaped_like_a_username_is_read_as_one(monkeypatch, tmp_path):
+    # apply_alias never applies such an alias, so the text is a username lookup.
+    _saved_aliases(monkeypatch, tmp_path, "mywallet")
+    client = _client(monkeypatch)
+    assert "username" in await _open(chat_id="mywallet")
+    assert client.await_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chat_id, rule", [(BOT_ID, str(BOT_ID)), ("some_bot", str(BOT_ID))])
+@pytest.mark.parametrize("source", sorted(SOURCES))
+async def test_blocked_bot_is_never_opened(source, chat_id, rule, monkeypatch):
+    client = _client(monkeypatch)
+    monkeypatch.setenv("TELEGRAM_BLOCKED_CHAT_IDS", rule)
+    assert "TELEGRAM_BLOCKED_CHAT_IDS" in await _open(source, chat_id=chat_id)
+    assert _sent(client) == []

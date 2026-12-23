@@ -8,13 +8,19 @@ from telegram_mcp.tools.messages import (
     _keyboard_message,
 )
 
-_SOURCES = ("main", "menu", "app", "button")
+# The arguments each source takes, besides chat_id, platform and account.
+_SOURCE_ARGUMENTS = {
+    "main": ("start_param",),
+    "menu": (),
+    "app": ("app", "start_param"),
+    "button": ("message_id", "button_text", "button_index"),
+}
 
 
 @mcp.tool(
     annotations=ToolAnnotations(title="Open Mini App", openWorldHint=True, destructiveHint=True)
 )
-@with_account(readonly=False)
+@with_account(readonly=False, returns_chat_data=True)
 @validate_id("chat_id")
 @flood_category("send")
 async def open_mini_app(
@@ -43,12 +49,24 @@ async def open_mini_app(
         start_param: Start parameter, for "main" and "app".
         message_id: Message with the button, for "button"; latest if omitted.
         button_text: Exact button text (case-insensitive), for "button".
-        button_index: Zero-based button index, for "button".
+        button_index: Zero-based button index, for "button"; not with button_text.
         platform: Client platform reported to the app.
     """
     try:
-        if source not in _SOURCES:
+        if source not in _SOURCE_ARGUMENTS:
             return "source must be main, menu, app or button."
+        given = dict(
+            app=app,
+            start_param=start_param,
+            message_id=message_id,
+            button_text=button_text,
+            button_index=button_index,
+        )
+        for name, value in given.items():
+            if value is not None and name not in _SOURCE_ARGUMENTS[source]:
+                return f"{name} does not apply to source {source}."
+        if button_text is not None and button_index is not None:
+            return "Provide button_text or button_index, not both."
         if source == "app" and not app:
             return 'Provide app, the short name, for source "app".'
         if source == "button" and not button_text and button_index is None:
@@ -65,11 +83,19 @@ async def open_mini_app(
         entity = await resolve_entity(chat_id, cl)
         if not getattr(entity, "bot", False):
             return "The target is not a bot."
-        if isinstance(chat_id, str):
-            # A username that is not found can resolve to a chat with that title.
-            names = [entity.username] + [u.username for u in entity.usernames or []]
-            if chat_id.lstrip("@").lower() not in [name.lower() for name in names if name]:
-                return "The bot found does not have that username."
+        # A username that is not found can resolve to a chat with that title, and
+        # validate_id may already have replaced it with an id that keeps the text.
+        asked = getattr(chat_id, "wording", chat_id)
+        if isinstance(asked, str):
+            asked = asked.strip()
+            # Usernames under 5 characters are not "handle-like"; a saved alias may be one.
+            short = re.fullmatch(r"[A-Za-z0-9_]{1,4}", asked) and alias_key(asked) not in (
+                load_aliases()
+            )
+            if asked.startswith("@") or is_handle_like(asked) or short:
+                names = [entity.username] + [u.username for u in entity.usernames or []]
+                if asked.lstrip("@").lower() not in [name.lower() for name in names if name]:
+                    return "The bot found does not have that username."
 
         if source == "button":
             _, keyboard = await _keyboard_message(cl, entity, message_id, limit=20)
