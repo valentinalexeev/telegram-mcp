@@ -52,12 +52,25 @@ The [tool reference](reference/index.md) lists the tools registered by the serve
 
 ## Mini Apps
 
-`press_inline_button` returns a signed `web_app_url` for the browser.
-Keep this URL private. If the result includes `web_app_query_id`, the
+`press_inline_button` returns a signed `web_app_url` for a button's app.
+`open_mini_app` does the same for more launch forms and returns a JSON object:
+
+| `launch` | Opens |
+|---|---|
+| `{"kind": "button", "chat_id", "message_id"?, "button_text" or "button_index"}` | an inline or reply-keyboard button |
+| `{"kind": "main", "bot", "start_param"?}` | the bot's main app |
+| `{"kind": "menu", "bot"}` | the bot's menu button |
+| `{"kind": "link", "url"}` | `https://t.me/<bot>/<app>?startapp=` or `https://t.me/<bot>?startapp=` |
+
+The chat allowlist applies to the chat or bot named in `launch`.
+
+Keep the URL private. If the result includes `web_app_query_id`, the
 client that owns the browser must call `prolong_web_view` every 60 seconds
 with the same account and bot chat. Pass the ID as a string in `query_id`.
-Stop when the view closes or Telegram reports that it expired. Simple
-keyboard Mini Apps do not need renewal.
+Stop when the view closes or the returned `status` is `expired`. Simple
+keyboard Mini Apps do not need renewal. When such an app calls `sendData`,
+deliver it with `send_web_view_data`, using `keyboard_button_text` as
+`button_text`. The data is limited to 4096 bytes.
 
 ## Local media transfers
 

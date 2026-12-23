@@ -43,9 +43,10 @@ async def test_mini_apps_still_open_with_the_right_request(inline, monkeypatch):
     if inline:
         assert data["web_app_query_id"] == str(query_id)
         client.return_value = True
-        await messages.prolong_web_view(
+        renewed = await messages.prolong_web_view(
             chat_id=42, query_id=data["web_app_query_id"], account="sample"
         )
+        assert json.loads(renewed)["status"] == "active"
         request = client.await_args.args[0]
         assert isinstance(request, functions.messages.ProlongWebViewRequest)
         assert request.peer == request.bot == "bot"
@@ -68,9 +69,22 @@ async def test_expired_web_view_closes_without_reopening_the_bot(monkeypatch):
     monkeypatch.setattr(messages, "get_client", lambda account: client)
     monkeypatch.setattr(messages, "resolve_entity", AsyncMock(return_value="bot"))
     result = await messages.prolong_web_view(chat_id=42, query_id="6543", account="sample")
+    assert json.loads(result)["status"] == "expired"
     assert "close" in result.lower()
     assert client.await_count == 1
     assert isinstance(client.await_args.args[0], functions.messages.ProlongWebViewRequest)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query_id", ["abc", "9223372036854775808"])
+async def test_prolong_web_view_errors_are_json(query_id, monkeypatch):
+    client = AsyncMock(side_effect=ValueError("boom"))
+    monkeypatch.setattr(messages, "get_client", lambda account: client)
+    monkeypatch.setattr(messages, "resolve_entity", AsyncMock(return_value="bot"))
+    for value in (query_id, "6543"):
+        result = await messages.prolong_web_view(chat_id=42, query_id=value, account="sample")
+        assert json.loads(result)["status"] == "error"
+    assert client.await_count == 1
 
 
 @pytest.mark.asyncio
